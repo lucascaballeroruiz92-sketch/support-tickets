@@ -1029,7 +1029,6 @@ def liq_sin_vincular():
     if df.empty:
         st.success("Todas las liquidaciones cargadas están vinculadas.")
         return
-    df["deducciones"] = df[["comision", "costo_financiero", "iva_comision", "retenciones"]].fillna(0).sum(axis=1)
     k1, k2 = st.columns(2)
     k1.metric("Liquidaciones sin vincular", len(df))
     k2.metric("Bruto pendiente de vincular", fmt(df.bruto.fillna(0).sum()))
@@ -1038,8 +1037,6 @@ def liq_sin_vincular():
         "Plataforma": df.plataforma,
         "Nº liquidación": df.nro_lote.fillna("").replace("", "s/n"),
         "Bruto": df.bruto.astype(float),
-        "Deducciones": df.deducciones.astype(float),
-        "Neto esperado": df.neto_esperado.astype(float),
     })
     tabla(tab)
     boton_pdf("Liquidaciones sin vincular", [(None, tab)])
