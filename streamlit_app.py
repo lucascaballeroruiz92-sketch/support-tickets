@@ -1018,6 +1018,33 @@ def liq_planilla():
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
+def liq_sin_vincular():
+    st.subheader("Liquidaciones sin vincular")
+    st.caption("Liquidaciones cargadas que todavía no tienen ningún comprobante vinculado.")
+    df = q("""SELECT l.id, l.plataforma, l.nro_lote, l.fecha_liquidacion, l.bruto, l.comision,
+              l.costo_financiero, l.iva_comision, l.retenciones, l.neto_esperado
+              FROM liquidaciones l
+              WHERE NOT EXISTS (SELECT 1 FROM liquidacion_factura lf WHERE lf.liquidacion_id = l.id)
+              ORDER BY l.fecha_liquidacion DESC, l.id DESC""")
+    if df.empty:
+        st.success("Todas las liquidaciones cargadas están vinculadas.")
+        return
+    df["deducciones"] = df[["comision", "costo_financiero", "iva_comision", "retenciones"]].fillna(0).sum(axis=1)
+    k1, k2 = st.columns(2)
+    k1.metric("Liquidaciones sin vincular", len(df))
+    k2.metric("Bruto pendiente de vincular", fmt(df.bruto.fillna(0).sum()))
+    tab = pd.DataFrame({
+        "Fecha": df.fecha_liquidacion,
+        "Plataforma": df.plataforma,
+        "Nº liquidación": df.nro_lote.fillna("").replace("", "s/n"),
+        "Bruto": df.bruto.astype(float),
+        "Deducciones": df.deducciones.astype(float),
+        "Neto esperado": df.neto_esperado.astype(float),
+    })
+    tabla(tab)
+    boton_pdf("Liquidaciones sin vincular", [(None, tab)])
+
+
 # ======================= TESORERÍA: EXTRACTOS =======================
 BANCOS_EXT = {"banco naci": "Banco Nación", "galicia": "Banco Galicia", "santander": "Banco Santander",
               "bbva": "BBVA", "macro": "Banco Macro", "credicoop": "Banco Credicoop", "ciudad": "Banco Ciudad",
@@ -1417,7 +1444,7 @@ MODS = [("ventas", "📊", "Ventas"), ("tesoreria", "💰", "Tesorería"),
         ("contabilidad", "📈", "Contabilidad"), ("config", "⚙️", "Configuración")]
 SUBS = {
     "ventas": ["Facturas", "Notas de crédito", "Notas de débito", "Reportes"],
-    "tesoreria": ["Carga de liquidación", "Vinculación de comprobantes", "Planilla Excel"],
+    "tesoreria": ["Carga de liquidación", "Vinculación de comprobantes", "Liquidaciones sin vincular", "Planilla Excel"],
     "contabilidad": ["Impuestos para declaración jurada", "Resumen por plataforma"],
     "config": ["Reiniciar datos de prueba", "Eliminar empresa"],
 }
@@ -1576,6 +1603,8 @@ else:
             liq_carga(usuario)
         elif sub == "Vinculación de comprobantes":
             liq_vinculacion(usuario)
+        elif sub == "Liquidaciones sin vincular":
+            liq_sin_vincular()
         else:
             liq_planilla()
     elif mod == "contabilidad":
