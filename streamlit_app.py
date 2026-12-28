@@ -881,16 +881,29 @@ def cobros_directos_ui(usuario):
         st.rerun()
 
 
+PENDIENTES_SQL = """SELECT l.id, l.plataforma, l.nro_lote, l.fecha_liquidacion, l.bruto,
+    COALESCE((SELECT SUM(lf.monto) FROM liquidacion_factura lf WHERE lf.liquidacion_id = l.id), 0) AS vinculado
+    FROM liquidaciones l
+    WHERE COALESCE((SELECT SUM(lf.monto) FROM liquidacion_factura lf WHERE lf.liquidacion_id = l.id), 0) < COALESCE(l.bruto, 0) - 0.05
+       OR NOT EXISTS (SELECT 1 FROM liquidacion_factura lf WHERE lf.liquidacion_id = l.id)
+    ORDER BY l.fecha_liquidacion DESC, l.id DESC"""
+
+
 def vinculacion_manual(L, usuario):
     liq_id, bruto = int(L.id), float(L.bruto or 0)
     facts = q("SELECT id, fecha, tipo, punto_venta, numero, razon_social, total FROM facturas ORDER BY fecha DESC")
+    ya = q("SELECT factura_id, monto FROM liquidacion_factura WHERE liquidacion_id=?", (liq_id,))
+    ya_ids = [int(i) for i in ya.factura_id] if not ya.empty else []
+    ya_total = round(float(ya.monto.sum()), 2) if not ya.empty else 0.0
     facts = sin_nc(facts).copy()
     sal = saldos_facturas()
     facts["saldo"] = [sal.get(int(i), 0.0) for i in facts.id]
-    facts = facts[facts.saldo > TOL]
+    facts = facts[(facts.saldo > TOL) & (~facts.id.astype(int).isin(ya_ids))]
     etiq = {int(r.id): f"{r.fecha} | {r.tipo} {r.punto_venta}-{r.numero} | {r.razon_social} | Total {fmt(r.total)} | Saldo {fmt(r.saldo)}"
             for r in facts.itertuples()}
     st.metric("Bruto de la liquidación", fmt(bruto))
+    if ya_ids:
+        st.info(f"Ya vinculado a esta liquidación: {len(ya_ids)} factura(s) por {fmt(ya_total)}. Pendiente de vincular: {fmt(bruto - ya_total)}.")
     sel = st.multiselect("Facturas AFIP / ventas manuales", list(etiq), format_func=lambda i: etiq[i],
                          key=f"vinc_fac_{liq_id}")
     if not sel:
@@ -908,7 +921,7 @@ def vinculacion_manual(L, usuario):
                 format="%.2f", key=f"imp_{liq_id}_{fid}")
         st.caption("Indicá cuánto de cada factura se cobró con esta liquidación. El resto puede ser efectivo o transferencia.")
         guardar = st.form_submit_button("Guardar vinculación", type="primary")
-    total_imp = round(sum(imps.values()), 2)
+    total_imp = round(ya_total + sum(imps.values()), 2)
     dif = round(bruto - total_imp, 2)
     st.metric("Total imputado", fmt(total_imp))
     if abs(dif) <= TOL:
@@ -916,7 +929,6 @@ def vinculacion_manual(L, usuario):
     else:
         st.warning(f"Diferencia bruto − imputado: {fmt(dif)}. Si parte se cobró en efectivo o transferencia, es normal.")
     if guardar:
-        x("DELETE FROM liquidacion_factura WHERE liquidacion_id=?", (liq_id,))
         for fid in sel:
             x("INSERT INTO liquidacion_factura (liquidacion_id, factura_id, monto) VALUES (?,?,?)",
               (liq_id, int(fid), round(imps[fid], 2)))
@@ -927,9 +939,7 @@ def vinculacion_manual(L, usuario):
 def liq_vinculacion(usuario):
     st.subheader("Vinculación de comprobantes")
     st.markdown("#### Vincular una liquidación pendiente")
-    pend = q("""SELECT id, plataforma, nro_lote, fecha_liquidacion, bruto FROM liquidaciones
-                WHERE id NOT IN (SELECT liquidacion_id FROM liquidacion_factura)
-                ORDER BY fecha_liquidacion DESC, id DESC""")
+    pend = q(PENDIENTES_SQL)
     if pend.empty:
         st.info("No hay liquidaciones pendientes de vincular.")
     else:
@@ -974,7 +984,7 @@ def armar_planilla(desde=None, hasta=None, plataforma=None):
     if plataforma:
         where.append("l.plataforma = ?")
         params.append(plataforma)
-    df = q(f"""SELECT l.id AS liq, l.plataforma, l.nro_lote AS lote, l.fecha_acreditacion, l.neto_acreditado,
+    df = q(f"""SELECT l.id AS liq, l.plataforma, l.nro_lote AS lote, l.bruto, l.fecha_acreditacion, l.neto_acreditado,
               l.comision, l.costo_financiero, l.iva_comision, l.retenciones,
               f.fecha AS fecha_fac, f.tipo, f.punto_venta, f.numero, f.razon_social, f.total,
               COALESCE(lf.monto, f.total) AS imp
@@ -983,7 +993,9 @@ def armar_planilla(desde=None, hasta=None, plataforma=None):
               ORDER BY f.fecha, l.id""", params)
     if df.empty:
         return df
-    df["peso"] = df.imp / df.groupby("liq")["imp"].transform("sum")
+    # El peso se calcula sobre el bruto de la liquidación: si faltan facturas por vincular, las deducciones no se reparten de más
+    suma_imp = df.groupby("liq")["imp"].transform("sum")
+    df["peso"] = df.imp / df.bruto.where(df.bruto > 0, suma_imp)
     imp = q("SELECT liquidacion_id AS liq, impuesto, SUM(monto) AS m FROM liquidacion_impuestos GROUP BY 1, 2")
     piv = imp.pivot(index="liq", columns="impuesto", values="m").fillna(0) if not imp.empty else pd.DataFrame()
     out = pd.DataFrame({
@@ -1020,18 +1032,14 @@ def liq_planilla():
 
 def liq_sin_vincular():
     st.subheader("Liquidaciones sin vincular")
-    st.caption("Liquidaciones cargadas que todavía no tienen ningún comprobante vinculado.")
-    df = q("""SELECT l.id, l.plataforma, l.nro_lote, l.fecha_liquidacion, l.bruto, l.comision,
-              l.costo_financiero, l.iva_comision, l.retenciones, l.neto_esperado
-              FROM liquidaciones l
-              WHERE NOT EXISTS (SELECT 1 FROM liquidacion_factura lf WHERE lf.liquidacion_id = l.id)
-              ORDER BY l.fecha_liquidacion DESC, l.id DESC""")
+    st.caption("Liquidaciones que todavía no tienen vinculado todo su bruto (sin comprobantes, o con un saldo por vincular).")
+    df = q(PENDIENTES_SQL)
     if df.empty:
         st.success("Todas las liquidaciones cargadas están vinculadas.")
         return
     k1, k2 = st.columns(2)
     k1.metric("Liquidaciones sin vincular", len(df))
-    k2.metric("Bruto pendiente de vincular", fmt(df.bruto.fillna(0).sum()))
+    k2.metric("Monto pendiente de vincular", fmt((df.bruto.fillna(0) - df.vinculado).sum()))
     tab = pd.DataFrame({
         "Fecha": df.fecha_liquidacion,
         "Plataforma": df.plataforma,
