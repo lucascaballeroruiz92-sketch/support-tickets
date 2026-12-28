@@ -848,16 +848,20 @@ def cobros_directos_ui(usuario):
     if facts.empty:
         st.info("No hay facturas pendientes de cobro directo.")
         return
-    etiq = {int(r.id): f"{r.fecha} | {r.tipo} {r.punto_venta}-{r.numero} | {r.razon_social} | Total {fmt(r.total)} | A cancelar {fmt(r.saldo)}"
+    etiq = {int(r.id): f"PENDIENTE {fmt(r.saldo)} | {r.fecha} | {r.tipo} {r.punto_venta}-{r.numero} | {r.razon_social}"
             for r in facts.itertuples()}
+    fid = st.selectbox("Factura con saldo pendiente", list(etiq), format_func=lambda i: etiq[i], key="cd_fac")
+    fila_sel = facts[facts.id == fid].iloc[0]
+    saldo_sel = float(fila_sel.saldo)
+    st.info(f"Monto pendiente de cobrar de esta factura: {fmt(saldo_sel)} (total de la factura {fmt(fila_sel.total)})")
     with st.form("form_cobro_directo", clear_on_submit=True):
-        c1, c2, c3, c4 = st.columns(4)
-        fid = c1.selectbox("Factura", list(etiq), format_func=lambda i: etiq[i])
+        c2, c3, c4 = st.columns(3)
         medio = c2.selectbox("Medio", ["Efectivo", "Transferencia", "Otro"])
         fecha_c = c3.date_input("Fecha del cobro", value=date.today())
-        monto = c4.number_input("Monto cobrado", min_value=0.0, step=100.0, format="%.2f")
+        monto = c4.number_input("Monto cobrado", min_value=0.0, max_value=max(saldo_sel, 0.0), value=saldo_sel,
+                                step=100.0, format="%.2f", key=f"cd_monto_{fid}")
         if st.form_submit_button("Registrar cobro", type="primary"):
-            saldo = float(facts[facts.id == fid].iloc[0].saldo)
+            saldo = saldo_sel
             if monto <= 0:
                 st.error("El monto debe ser mayor a cero.")
             elif monto > saldo + TOL:
