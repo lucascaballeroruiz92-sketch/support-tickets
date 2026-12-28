@@ -838,13 +838,17 @@ def liq_carga(usuario):
 
 def cobros_directos_ui(usuario):
     st.markdown("#### Cobros directos (efectivo o transferencia)")
-    st.caption("Registrá la parte de una factura cobrada sin tarjeta, para que no figure como impaga.")
+    st.caption("Solo aparecen facturas con saldo pendiente. Si una factura se cubrió por completo con tarjeta, deja de salir acá; si se cubrió en parte, se muestra lo que falta cancelar.")
     facts = q("SELECT id, fecha, tipo, punto_venta, numero, razon_social, total FROM facturas ORDER BY fecha DESC")
-    facts = sin_nc(facts)
+    facts = sin_nc(facts).copy()
+    sal = saldos_facturas()
+    facts["saldo"] = [sal.get(int(i), 0.0) for i in facts.id]
+    # Descuenta liquidaciones de tarjeta, cobros y notas de crédito: lo que queda es lo que falta cancelar
+    facts = facts[facts.saldo > TOL]
     if facts.empty:
-        st.info("No hay facturas cargadas.")
+        st.info("No hay facturas pendientes de cobro directo.")
         return
-    etiq = {int(r.id): f"{r.fecha} | {r.tipo} {r.punto_venta}-{r.numero} | {r.razon_social} | Total {fmt(r.total)}"
+    etiq = {int(r.id): f"{r.fecha} | {r.tipo} {r.punto_venta}-{r.numero} | {r.razon_social} | Total {fmt(r.total)} | A cancelar {fmt(r.saldo)}"
             for r in facts.itertuples()}
     with st.form("form_cobro_directo", clear_on_submit=True):
         c1, c2, c3, c4 = st.columns(4)
@@ -853,8 +857,7 @@ def cobros_directos_ui(usuario):
         fecha_c = c3.date_input("Fecha del cobro", value=date.today())
         monto = c4.number_input("Monto cobrado", min_value=0.0, step=100.0, format="%.2f")
         if st.form_submit_button("Registrar cobro", type="primary"):
-            total = float(facts[facts.id == fid].iloc[0].total)
-            saldo = saldo_factura(int(fid), total)
+            saldo = float(facts[facts.id == fid].iloc[0].saldo)
             if monto <= 0:
                 st.error("El monto debe ser mayor a cero.")
             elif monto > saldo + TOL:
